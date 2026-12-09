@@ -1,0 +1,20 @@
+{
+  "pod_id": "g9d2u51nmx454r",
+  "selected_gpu": "NVIDIA GeForce RTX 4090 (SECURE)",
+  "gpu_hardware": "NVIDIA GeForce RTX 4090, 24564 MiB",
+  "wall_seconds": 70.57,
+  "telemetry_before": {
+    "user_id": "user_3EWMjUt6iSfei0yB5PYpugSYZnF",
+    "email": "daboldflex@gmail.com",
+    "client_balance_usd": 5.3215,
+    "active_pods": 0,
+    "zero_idle_verified": true
+  },
+  "telemetry_after": {
+    "user_id": "user_3EWMjUt6iSfei0yB5PYpugSYZnF",
+    "email": "daboldflex@gmail.com",
+    "client_balance_usd": 5.3215,
+    "active_pods": 0,
+    "zero_idle_verified": true
+  }
+}

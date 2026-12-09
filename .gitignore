@@ -1,0 +1,9 @@
+node_modules
+.next
+out
+.env
+.env*.local
+.vercel
+training/_v4000_poker_bundle.tar.gz
+__pycache__
+*.pyc
