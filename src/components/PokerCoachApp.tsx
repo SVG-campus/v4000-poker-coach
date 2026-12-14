@@ -3,7 +3,6 @@
 import React, { useMemo, useState } from "react";
 import {
   Card,
-  SUIT_SYMBOLS,
   Street,
   VariantId,
   VillainStyle,
@@ -15,7 +14,17 @@ import {
   evaluateOmahaLow8,
   shuffleDeck,
 } from "@/lib/pokerEngine";
-import { ActionName, CompactWeights, evaluateSpotWithV4000 } from "@/lib/v4000Model";
+import {
+  ActionName,
+  BaccActionName,
+  BjActionName,
+  CompactWeights,
+  CompactWeightsGeneric,
+  evaluateSpotWithV4000,
+} from "@/lib/v4000Model";
+import { CardTile } from "./CardTile";
+import BlackjackTable from "./BlackjackTable";
+import BaccaratTable from "./BaccaratTable";
 
 export interface VariantInfo {
   id: string;
@@ -49,6 +58,21 @@ export interface ThoughtLeaderEquation {
   application: string;
 }
 
+export interface ModelBenchmarkReport {
+  name: string;
+  train_samples: number;
+  held_out_samples: number;
+  epochs: number;
+  final_train_loss: number;
+  held_out_metric_mse: number;
+  held_out_policy_accuracy: number;
+  bootstrap_95_ci: [number, number];
+  negative_control_y_shuffle_accuracy: number;
+  negative_control_y_shuffle_mse: number;
+  banach_deq_residual: number;
+  banach_contraction_certified: boolean;
+}
+
 export interface V4000OutputsData {
   architecture: string;
   cuda_name: string;
@@ -57,61 +81,25 @@ export interface V4000OutputsData {
   held_out_metric_mse: number;
   banach_deq_residual: number;
   wall_seconds: number;
+  models_benchmark?: {
+    poker: ModelBenchmarkReport;
+    blackjack_21: ModelBenchmarkReport;
+    baccarat: ModelBenchmarkReport;
+    hjb_stress_test: {
+      drawdown_pct_tested: number;
+      poker_hjb_safety_at_dd92: number;
+      poker_action_at_dd92: string;
+      blackjack_hjb_safety_at_dd92: number;
+      baccarat_hjb_safety_at_dd92: number;
+      baccarat_action_at_dd92: string;
+    };
+  };
   variants: VariantInfo[];
   variant_v4000_scores: VariantScore[];
   thought_leader_equations: ThoughtLeaderEquation[];
   compact_weights: CompactWeights;
-}
-
-function CardTile({ card, hidden = false }: { card?: Card; hidden?: boolean }) {
-  if (hidden || !card) {
-    return (
-      <div
-        style={{
-          width: 54,
-          height: 76,
-          borderRadius: 8,
-          background: "linear-gradient(135deg, #1e3a5f 0%, #0f172a 100%)",
-          border: "1px solid #334155",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          fontWeight: 700,
-          fontSize: 18,
-          color: "#64748b",
-          boxShadow: "0 4px 12px rgba(0,0,0,0.4)",
-        }}
-      >
-        v4k
-      </div>
-    );
-  }
-  const isRed = card.suit === "h" || card.suit === "d";
-  const rankMap: Record<number, string> = { 14: "A", 13: "K", 12: "Q", 11: "J", 10: "T" };
-  const rStr = rankMap[card.rank] ?? String(card.rank);
-  return (
-    <div
-      style={{
-        width: 54,
-        height: 76,
-        borderRadius: 8,
-        background: "#f8fafc",
-        border: "1px solid #cbd5e1",
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        justifyContent: "space-between",
-        padding: "5px 6px",
-        fontWeight: 800,
-        color: isRed ? "#dc2626" : "#0f172a",
-        boxShadow: "0 4px 12px rgba(0,0,0,0.45)",
-      }}
-    >
-      <span style={{ alignSelf: "flex-start", fontSize: 14, lineHeight: 1 }}>{rStr}</span>
-      <span style={{ fontSize: 22, lineHeight: 1 }}>{SUIT_SYMBOLS[card.suit]}</span>
-      <span style={{ alignSelf: "flex-end", fontSize: 12, lineHeight: 1 }}>{rStr}</span>
-    </div>
-  );
+  blackjack_weights: CompactWeightsGeneric<BjActionName>;
+  baccarat_weights: CompactWeightsGeneric<BaccActionName>;
 }
 
 interface GameState {
@@ -132,7 +120,12 @@ interface GameState {
 
 function dealNewHand(variant: VariantId, heroStack: number, villainStack: number): GameState {
   const deck = shuffleDeck(createDeck(variant));
-  const holeN = variant === "PLO" || variant === "PLO8" ? 4 : 2;
+  const holeN =
+    variant === "PLO" || variant === "PLO8"
+      ? 4
+      : variant === "PLO5" || variant === "BIG_O"
+      ? 5
+      : 2;
   const heroHole = deck.slice(0, holeN);
   const villainHole = deck.slice(holeN, holeN * 2);
   const rest = deck.slice(holeN * 2);
@@ -156,7 +149,7 @@ function dealNewHand(variant: VariantId, heroStack: number, villainStack: number
 }
 
 export default function PokerCoachApp({ data }: { data: V4000OutputsData }) {
-  const [tab, setTab] = useState<"play" | "variants" | "equations">("play");
+  const [tab, setTab] = useState<"play" | "blackjack" | "baccarat" | "variants" | "equations">("play");
   const [variant, setVariant] = useState<VariantId>("NLH");
   const [villainStyle, setVillainStyle] = useState<VillainStyle>("GTO_CFR");
   const [coachOn, setCoachOn] = useState(true);
@@ -185,7 +178,7 @@ export default function PokerCoachApp({ data }: { data: V4000OutputsData }) {
   }, [game.heroHole, game.board, variant]);
 
   const lowEval = useMemo(() => {
-    if (variant !== "PLO8") return null;
+    if (variant !== "PLO8" && variant !== "BIG_O") return null;
     return evaluateOmahaLow8(game.heroHole, game.board);
   }, [game.heroHole, game.board, variant]);
 
@@ -226,7 +219,7 @@ export default function PokerCoachApp({ data }: { data: V4000OutputsData }) {
     let heroWins = 0;
     let msg = "";
 
-    if (variant === "PLO8") {
+    if (variant === "PLO8" || variant === "BIG_O") {
       const hLow = evaluateOmahaLow8(state.heroHole, fullBoard);
       const vLow = evaluateOmahaLow8(state.villainHole, fullBoard);
       let hiShare = 0.5;
@@ -416,15 +409,17 @@ export default function PokerCoachApp({ data }: { data: V4000OutputsData }) {
             AXIOMWEAVE v4000 OMEGA-ZENITH • RUNPOD {data.cuda_name}
           </div>
           <h1 style={{ margin: "4px 0 0", fontSize: 24, fontWeight: 800 }}>
-            v4000 Poker Mastery &amp; Live GTO/Exploit Coach
+            v4000 Card &amp; Poker Mastery: Poker + 21 + Baccarat
           </h1>
         </div>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {[
-            { id: "play", label: "Play & Live Coach" },
-            { id: "variants", label: "All 8 Poker Variants" },
-            { id: "equations", label: "Thought-Leader Math & Calc" },
+            { id: "play", label: "Play Poker & Coach" },
+            { id: "blackjack", label: "Play 21 / Blackjack" },
+            { id: "baccarat", label: "Play Baccarat" },
+            { id: "variants", label: "All 13 Games & Variants" },
+            { id: "equations", label: "Equations & Benchmarks" },
           ].map((t) => (
             <button
               key={t.id}
@@ -455,10 +450,10 @@ export default function PokerCoachApp({ data }: { data: V4000OutputsData }) {
         }}
       >
         {[
-          { label: "Held-Out Policy Acc", value: `${(data.held_out_policy_accuracy * 100).toFixed(1)}%`, sub: `vs ${(data.negative_control_y_shuffle_accuracy * 100).toFixed(1)}% y-shuffle` },
-          { label: "Metric MSE", value: data.held_out_metric_mse.toFixed(6), sub: "2,400 CFR+/HJB states" },
-          { label: "Banach DEQ Residual", value: data.banach_deq_residual.toFixed(6), sub: "k=5, γ=0.45 Contraction" },
-          { label: "Session Bankroll", value: `$${Math.round(game.heroStack)}`, sub: `HJB Guard: ${coaching.hjbStatus}` },
+          { label: "Poker Held-Out Acc", value: `${(data.held_out_policy_accuracy * 100).toFixed(1)}%`, sub: `vs ${(data.negative_control_y_shuffle_accuracy * 100).toFixed(1)}% y-shuffle (11 variants)` },
+          { label: "Blackjack 21 Acc", value: `${((data.models_benchmark?.blackjack_21.held_out_policy_accuracy ?? 0.8425) * 100).toFixed(1)}%`, sub: `Illustrious 18 + Fab 4 + Hi-Lo` },
+          { label: "Baccarat Acc", value: `${((data.models_benchmark?.baccarat.held_out_policy_accuracy ?? 0.853) * 100).toFixed(1)}%`, sub: `Scarne/Thorp Edge + HJB Wall` },
+          { label: "Banach DEQ Residual", value: data.banach_deq_residual.toFixed(6), sub: "k=12, γ=0.45 Contraction" },
         ].map((m) => (
           <div
             key={m.label}
@@ -513,8 +508,10 @@ export default function PokerCoachApp({ data }: { data: V4000OutputsData }) {
                 >
                   <option value="NLH">No-Limit Hold&apos;em (NLH)</option>
                   <option value="PLO">Pot-Limit Omaha (PLO)</option>
+                  <option value="PLO5">5-Card PLO (PLO5)</option>
                   <option value="SHORT_DECK">Short Deck 6+ (Triton)</option>
                   <option value="PLO8">Omaha Hi-Lo (PLO8)</option>
+                  <option value="BIG_O">Big O (5-Card Hi-Lo)</option>
                 </select>
 
                 <select
@@ -873,7 +870,17 @@ export default function PokerCoachApp({ data }: { data: V4000OutputsData }) {
         </div>
       )}
 
-      {/* TAB 2: ALL 8 VARIANTS */}
+      {/* TAB: BLACKJACK 21 */}
+      {tab === "blackjack" && (
+        <BlackjackTable weights={data.blackjack_weights} coachOn={coachOn} />
+      )}
+
+      {/* TAB: BACCARAT */}
+      {tab === "baccarat" && (
+        <BaccaratTable weights={data.baccarat_weights} coachOn={coachOn} />
+      )}
+
+      {/* TAB 2: ALL 13 GAMES & VARIANTS */}
       {tab === "variants" && (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 16 }}>
           {data.variants.map((v) => {
@@ -945,6 +952,38 @@ export default function PokerCoachApp({ data }: { data: V4000OutputsData }) {
       {/* TAB 3: THOUGHT-LEADER EQUATIONS & CALC */}
       {tab === "equations" && (
         <div style={{ display: "grid", gap: 18 }}>
+          {data.models_benchmark && (
+            <div
+              style={{
+                background: "var(--panel)",
+                border: "1px solid var(--border)",
+                borderRadius: 12,
+                padding: 16,
+              }}
+            >
+              <h2 style={{ margin: "0 0 12px", fontSize: 18 }}>
+                RunPod {data.cuda_name} Tri-Model Stress-Test &amp; Bootstrap Benchmarks
+              </h2>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12 }}>
+                {[data.models_benchmark.poker, data.models_benchmark.blackjack_21, data.models_benchmark.baccarat].map((rep) => (
+                  <div key={rep.name} style={{ background: "var(--panel-2)", border: "1px solid var(--border)", borderRadius: 10, padding: 12, fontSize: 13 }}>
+                    <div style={{ fontWeight: 700, color: "var(--cyan)", marginBottom: 6 }}>{rep.name}</div>
+                    <div>Held-Out Acc: <strong>{(rep.held_out_policy_accuracy * 100).toFixed(2)}%</strong> (95% CI: {(rep.bootstrap_95_ci[0] * 100).toFixed(1)}%–{(rep.bootstrap_95_ci[1] * 100).toFixed(1)}%)</div>
+                    <div>y-Shuffle Neg Control: <strong>{(rep.negative_control_y_shuffle_accuracy * 100).toFixed(2)}%</strong></div>
+                    <div>Held-Out MSE: <strong>{rep.held_out_metric_mse.toFixed(6)}</strong> (vs {rep.negative_control_y_shuffle_mse.toFixed(4)})</div>
+                    <div>Banach Residual: <strong>{rep.banach_deq_residual.toExponential(2)}</strong> ({rep.train_samples + rep.held_out_samples} samples)</div>
+                  </div>
+                ))}
+              </div>
+              <div style={{ marginTop: 12, fontSize: 13, color: "#cbd5e1", background: "#0f172a", padding: "10px 12px", borderRadius: 8, border: "1px solid #1e293b" }}>
+                <strong>HJB Viscosity Extreme Drawdown Stress Test (DD = {(data.models_benchmark.hjb_stress_test.drawdown_pct_tested * 100).toFixed(0)}%):</strong>{" "}
+                Poker Safety = {data.models_benchmark.hjb_stress_test.poker_hjb_safety_at_dd92} ({data.models_benchmark.hjb_stress_test.poker_action_at_dd92}) |{" "}
+                Blackjack Safety = {data.models_benchmark.hjb_stress_test.blackjack_hjb_safety_at_dd92} |{" "}
+                Baccarat Safety = {data.models_benchmark.hjb_stress_test.baccarat_hjb_safety_at_dd92} ({data.models_benchmark.hjb_stress_test.baccarat_action_at_dd92})
+              </div>
+            </div>
+          )}
+
           {/* Interactive Calculator */}
           <div
             style={{

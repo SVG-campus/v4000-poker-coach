@@ -8,6 +8,7 @@ Packages `v4000_poker_gpu_worker.py`, provisions a single RunPod GPU pod
 """
 
 import json
+import os
 import subprocess
 import tarfile
 import time
@@ -19,6 +20,9 @@ SSH_KEY = Path.home() / ".ssh" / "google_compute_engine"
 
 
 def load_runpod_key() -> str:
+    env_val = os.environ.get("RUNPOD_API_KEY", "").strip()
+    if env_val:
+        return env_val
     for ep in (
         Path(r"C:\Users\svillalobosgonzalez1\.gemini\antigravity-ide\scratch\.env"),
         Path(r"C:\Users\svillalobosgonzalez1\.gemini\antigravity\scratch\.env"),

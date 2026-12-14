@@ -1,13 +1,15 @@
 import type { VariantId, Street, VillainStyle } from "./pokerEngine";
 
 export type ActionName = "FOLD" | "CHECK_CALL" | "BET_SMALL_33" | "BET_POT_75" | "ALL_IN_OVERBET";
+export type BjActionName = "HIT" | "STAND" | "DOUBLE" | "SPLIT" | "SURRENDER";
+export type BaccActionName = "BET_BANKER" | "BET_PLAYER" | "SKIP_NO_BET" | "PRESS_KELLY" | "AVOID_TIE_TRAP";
 
-export interface CompactWeights {
+export interface CompactWeightsGeneric<T extends string = string> {
   in_dim: number;
   hidden_dim: number;
   k_steps: number;
   gamma: number;
-  actions: ActionName[];
+  actions: T[];
   in_proj_w: number[][];
   in_proj_b: number[];
   outer_ln_w: number[];
@@ -25,8 +27,10 @@ export interface CompactWeights {
   policy_head_2_b: number[];
 }
 
+export type CompactWeights = CompactWeightsGeneric<ActionName>;
+
 export interface PokerSpotInput {
-  variant: VariantId | "STUD" | "RAZZ" | "TD_27" | "HORSE_MIXED";
+  variant: VariantId | "STUD" | "RAZZ" | "TD_27" | "OFC_PINEAPPLE" | "HORSE_MIXED";
   handEquity: number;
   potSize: number;
   betToCall: number;
@@ -61,7 +65,68 @@ export interface V4000CoachingResult {
   coachingExplanation: string;
 }
 
-const VARIANT_ORDER = ["NLH", "PLO", "SHORT_DECK", "PLO8", "STUD", "RAZZ", "TD_27", "HORSE_MIXED"];
+export interface BlackjackSpotInput {
+  playerTotal: number;
+  dealerUp: number; // 2..11 (11 = Ace)
+  isSoft: boolean;
+  isPair: boolean;
+  pairRank: number;
+  trueCount: number;
+  decksRemaining: number;
+  canDouble: boolean;
+  canSplit: boolean;
+  canSurrender: boolean;
+  sessionDrawdownPct: number;
+}
+
+export interface BlackjackCoachingResult {
+  recommendedAction: BjActionName;
+  actionProbs: Record<BjActionName, number>;
+  playerEvScore: number;
+  countAdvantageScore: number;
+  hjbSafety: number;
+  banachResidual: number;
+  kellyUnits: number;
+  estimatedEdgePct: number;
+  thoughtLeaderRule: string;
+  coachingExplanation: string;
+}
+
+export interface BaccaratSpotInput {
+  shoeRichnessHigh: number;
+  shoeRichness456: number;
+  streakBanker: number;
+  streakPlayer: number;
+  sessionDrawdownPct: number;
+}
+
+export interface BaccaratCoachingResult {
+  recommendedAction: BaccActionName;
+  actionProbs: Record<BaccActionName, number>;
+  netEvScore: number;
+  kellyFraction: number;
+  hjbSafety: number;
+  banachResidual: number;
+  bankerHouseEdgePct: number;
+  playerHouseEdgePct: number;
+  tieHouseEdgePct: number;
+  thoughtLeaderRule: string;
+  coachingExplanation: string;
+}
+
+const VARIANT_ORDER = [
+  "NLH",
+  "PLO",
+  "PLO5",
+  "SHORT_DECK",
+  "PLO8",
+  "BIG_O",
+  "STUD",
+  "RAZZ",
+  "TD_27",
+  "OFC_PINEAPPLE",
+  "HORSE_MIXED",
+];
 
 function sigmoid(x: number): number {
   const c = Math.max(-40, Math.min(40, x));
@@ -107,53 +172,15 @@ function softmax(logits: number[]): number[] {
   return exps.map((e) => e / sum);
 }
 
-export function evaluateSpotWithV4000(
-  input: PokerSpotInput,
-  weights: CompactWeights
-): V4000CoachingResult {
-  const potOdds = input.betToCall > 0 ? input.betToCall / (input.potSize + input.betToCall) : 0;
-  const mdf = input.betToCall > 0 ? input.potSize / (input.potSize + input.betToCall) : 1;
-  const spr = input.effectiveStack / Math.max(input.potSize, 1);
-  const sprNorm = Math.min(spr / 15, 1);
-  const streetMap: Record<Street, number> = {
-    preflop: 0,
-    flop: 0.33,
-    turn: 0.67,
-    river: 1.0,
-    showdown: 1.0,
-  };
-  const streetNorm = streetMap[input.street] ?? 0.33;
-  const kelly = Math.max(0.02, Math.min(0.95, (input.handEquity - potOdds) * 1.4));
-
-  const villainStats =
-    input.villainStyle === "LAG_MANIAC"
-      ? { vpip: 0.48, fold: 0.32, agg: 0.68 }
-      : input.villainStyle === "NIT_PASSIVE"
-      ? { vpip: 0.17, fold: 0.64, agg: 0.18 }
-      : { vpip: 0.27, fold: 0.48, agg: 0.38 };
-
-  const x = new Array<number>(24).fill(0);
-  x[0] = input.handEquity;
-  x[1] = potOdds;
-  x[2] = mdf;
-  x[3] = sprNorm;
-  x[4] = input.isInPosition ? 1 : 0;
-  x[5] = streetNorm;
-  x[6] = input.boardWetness;
-  x[7] = input.nutAdvantage;
-  x[8] = input.rangeAdvantage;
-  x[9] = input.blockerScore;
-  x[10] = input.icmPressure;
-  x[11] = kelly;
-  x[12] = input.sessionDrawdownPct;
-  x[13] = villainStats.vpip;
-  x[14] = villainStats.fold;
-  x[15] = villainStats.agg;
-
-  const vIdx = VARIANT_ORDER.indexOf(input.variant);
-  x[16 + (vIdx >= 0 ? vIdx : 0)] = 1;
-
-  // Forward pass: PokerSpectralDEQKANV4000
+function runSpectralDeqKanForward<T extends string>(
+  x: number[],
+  weights: CompactWeightsGeneric<T>
+): {
+  recommendedAction: T;
+  actionProbs: Record<T, number>;
+  metrics: number[];
+  banachResidual: number;
+} {
   const u = matVec(weights.in_proj_w, x, weights.in_proj_b);
   const uNormed = layerNorm(u, weights.outer_ln_w, weights.outer_ln_b).map((v) => Math.tanh(v));
   let z = uNormed.map((v) => 0.3 * v);
@@ -183,12 +210,64 @@ export function evaluateSpotWithV4000(
   for (let i = 1; i < probsArr.length; i++) {
     if (probsArr[i] > probsArr[bestIdx]) bestIdx = i;
   }
-  // Enforce legal action sanity: if facing a bet, BET_SMALL_33 maps to min-raise/call
   const recommendedAction = weights.actions[bestIdx];
-  const actionProbs = {} as Record<ActionName, number>;
+  const actionProbs = {} as Record<T, number>;
   weights.actions.forEach((a, idx) => {
     actionProbs[a] = Number(probsArr[idx].toFixed(4));
   });
+
+  return { recommendedAction, actionProbs, metrics, banachResidual: res };
+}
+
+export function evaluateSpotWithV4000(
+  input: PokerSpotInput,
+  weights: CompactWeights
+): V4000CoachingResult {
+  const potOdds = input.betToCall > 0 ? input.betToCall / (input.potSize + input.betToCall) : 0;
+  const mdf = input.betToCall > 0 ? input.potSize / (input.potSize + input.betToCall) : 1;
+  const spr = input.effectiveStack / Math.max(input.potSize, 1);
+  const sprNorm = Math.min(spr / 15, 1);
+  const streetMap: Record<Street, number> = {
+    preflop: 0,
+    flop: 0.33,
+    turn: 0.67,
+    river: 1.0,
+    showdown: 1.0,
+  };
+  const streetNorm = streetMap[input.street] ?? 0.33;
+  const kelly = Math.max(0.02, Math.min(0.95, (input.handEquity - potOdds) * 1.4));
+
+  const villainStats =
+    input.villainStyle === "LAG_MANIAC"
+      ? { vpip: 0.48, fold: 0.32, agg: 0.68 }
+      : input.villainStyle === "NIT_PASSIVE"
+      ? { vpip: 0.17, fold: 0.64, agg: 0.18 }
+      : { vpip: 0.27, fold: 0.48, agg: 0.38 };
+
+  const x = new Array<number>(weights.in_dim).fill(0);
+  x[0] = input.handEquity;
+  x[1] = potOdds;
+  x[2] = mdf;
+  x[3] = sprNorm;
+  x[4] = input.isInPosition ? 1 : 0;
+  x[5] = streetNorm;
+  x[6] = input.boardWetness;
+  x[7] = input.nutAdvantage;
+  x[8] = input.rangeAdvantage;
+  x[9] = input.blockerScore;
+  x[10] = input.icmPressure;
+  x[11] = kelly;
+  x[12] = input.sessionDrawdownPct;
+  x[13] = villainStats.vpip;
+  x[14] = villainStats.fold;
+  x[15] = villainStats.agg;
+
+  const vIdx = VARIANT_ORDER.indexOf(input.variant);
+  if (16 + (vIdx >= 0 ? vIdx : 0) < x.length) {
+    x[16 + (vIdx >= 0 ? vIdx : 0)] = 1;
+  }
+
+  const { recommendedAction, actionProbs, metrics, banachResidual } = runSpectralDeqKanForward(x, weights);
 
   const streetsLeft = input.street === "preflop" ? 3 : input.street === "flop" ? 2 : 1;
   const geomBet =
@@ -240,7 +319,7 @@ export function evaluateSpotWithV4000(
     gtoEv: Number(metrics[0].toFixed(4)),
     exploitGain: Number(metrics[1].toFixed(4)),
     hjbSafety: Number(metrics[2].toFixed(4)),
-    banachResidual: Number(res.toFixed(7)),
+    banachResidual: Number(banachResidual.toFixed(7)),
     potOdds: Number(potOdds.toFixed(4)),
     mdf: Number(mdf.toFixed(4)),
     bluffRatio: Number(bluffRatio.toFixed(4)),
@@ -248,6 +327,124 @@ export function evaluateSpotWithV4000(
     kellyFraction: Number(kelly.toFixed(4)),
     spr: Number(spr.toFixed(2)),
     hjbStatus,
+    thoughtLeaderRule,
+    coachingExplanation,
+  };
+}
+
+export function evaluateBlackjackWithV4000(
+  input: BlackjackSpotInput,
+  weights: CompactWeightsGeneric<BjActionName>
+): BlackjackCoachingResult {
+  const rawEdge = -0.005 + 0.005 * input.trueCount;
+  const kelly = Math.max(0.05, Math.min(0.95, Math.max(0, rawEdge) * 18.0));
+  const x = [
+    input.playerTotal / 21.0,
+    input.dealerUp / 11.0,
+    input.isSoft ? 1 : 0,
+    input.isPair ? 1 : 0,
+    input.pairRank / 11.0,
+    Math.max(0, Math.min(1, (input.trueCount + 6.0) / 12.0)),
+    Math.max(0, Math.min(1, input.decksRemaining / 6.0)),
+    input.canDouble ? 1 : 0,
+    input.canSplit ? 1 : 0,
+    input.canSurrender ? 1 : 0,
+    input.sessionDrawdownPct,
+    kelly,
+  ];
+
+  const { recommendedAction, actionProbs, metrics, banachResidual } = runSpectralDeqKanForward(x, weights);
+
+  // Enforce legality if Double/Split/Surrender is unavailable after hit
+  let finalAction = recommendedAction;
+  if (finalAction === "DOUBLE" && !input.canDouble) finalAction = "HIT";
+  if (finalAction === "SPLIT" && !input.canSplit) finalAction = input.playerTotal >= 17 ? "STAND" : "HIT";
+  if (finalAction === "SURRENDER" && !input.canSurrender) finalAction = "HIT";
+
+  let kellyUnits = 1;
+  if (input.trueCount >= 5) kellyUnits = 12;
+  else if (input.trueCount >= 4) kellyUnits = 8;
+  else if (input.trueCount >= 3) kellyUnits = 6;
+  else if (input.trueCount >= 2) kellyUnits = 4;
+  else if (input.trueCount >= 1) kellyUnits = 2;
+
+  const edgePct = Number((rawEdge * 100).toFixed(2));
+  const isIllustrious =
+    (input.playerTotal === 16 && input.dealerUp === 10 && input.trueCount >= 0) ||
+    (input.playerTotal === 15 && input.dealerUp === 10 && input.trueCount >= 4) ||
+    (input.playerTotal === 12 && input.dealerUp === 3 && input.trueCount >= 2) ||
+    (input.playerTotal === 12 && input.dealerUp === 2 && input.trueCount >= 3) ||
+    (input.playerTotal === 11 && input.dealerUp === 11 && input.trueCount >= 1);
+
+  const thoughtLeaderRule = isIllustrious
+    ? "Don Schlesinger Illustrious 18 Count Deviation"
+    : "Edward Thorp Basic Strategy + Hi-Lo Kelly Bet Ramp";
+
+  const coachingExplanation = `Player ${input.isSoft ? "Soft " : ""}${input.playerTotal} vs Dealer ${input.dealerUp === 11 ? "A" : input.dealerUp} at True Count ${input.trueCount >= 0 ? "+" : ""}${input.trueCount.toFixed(1)} (Edge: ${edgePct >= 0 ? "+" : ""}${edgePct}%). Optimal play: ${finalAction}. Kelly Bet Ramp: ${kellyUnits}x base unit.`;
+
+  return {
+    recommendedAction: finalAction,
+    actionProbs,
+    playerEvScore: Number(metrics[0].toFixed(4)),
+    countAdvantageScore: Number(metrics[1].toFixed(4)),
+    hjbSafety: Number(metrics[2].toFixed(4)),
+    banachResidual: Number(banachResidual.toFixed(7)),
+    kellyUnits,
+    estimatedEdgePct: edgePct,
+    thoughtLeaderRule,
+    coachingExplanation,
+  };
+}
+
+export function evaluateBaccaratWithV4000(
+  input: BaccaratSpotInput,
+  weights: CompactWeightsGeneric<BaccActionName>
+): BaccaratCoachingResult {
+  const bEdge = -0.0106 + (input.shoeRichness456 - 0.5) * 0.024;
+  const pEdge = -0.0124 + (0.5 - input.shoeRichness456) * 0.020;
+  const tieEdge = -0.1436 + (input.shoeRichnessHigh - 0.5) * 0.04;
+  const d7Edge = -0.0761 + (input.shoeRichnessHigh - 0.5) * 0.08;
+  const kelly = Math.max(0.02, Math.min(0.95, Math.max(0, Math.max(bEdge, pEdge)) * 45.0));
+
+  const x = [
+    Math.max(0, Math.min(1, 0.5 + bEdge * 12.0)),
+    Math.max(0, Math.min(1, 0.5 + pEdge * 12.0)),
+    input.shoeRichnessHigh,
+    input.shoeRichness456,
+    input.streakBanker,
+    input.streakPlayer,
+    Math.max(0, Math.min(1, 0.5 + tieEdge * 2.5)),
+    Math.max(0, Math.min(1, 0.5 + d7Edge * 5.0)),
+    input.sessionDrawdownPct,
+    kelly,
+  ];
+
+  const { recommendedAction, actionProbs, metrics, banachResidual } = runSpectralDeqKanForward(x, weights);
+
+  const bankerHouseEdgePct = Number((-bEdge * 100).toFixed(2));
+  const playerHouseEdgePct = Number((-pEdge * 100).toFixed(2));
+  const tieHouseEdgePct = Number((-tieEdge * 100).toFixed(2));
+
+  const thoughtLeaderRule =
+    recommendedAction === "SKIP_NO_BET"
+      ? "HJB Viscosity Stop-Loss Barrier"
+      : "Scarne-Thorp-Shackleford House-Edge Minimization";
+
+  const coachingExplanation =
+    recommendedAction === "SKIP_NO_BET"
+      ? `Session drawdown (${(input.sessionDrawdownPct * 100).toFixed(0)}%) triggered HJB stop-loss discipline. Do not chase losses with Martingale progressions.`
+      : `Banker (${bankerHouseEdgePct}% HE) beats Player (${playerHouseEdgePct}% HE) and crushes Tie (${tieHouseEdgePct}% HE). Play minimum flat Banker bets and ignore Bead/Big Road streaks.`;
+
+  return {
+    recommendedAction,
+    actionProbs,
+    netEvScore: Number(metrics[0].toFixed(4)),
+    kellyFraction: Number(metrics[1].toFixed(4)),
+    hjbSafety: Number(metrics[2].toFixed(4)),
+    banachResidual: Number(banachResidual.toFixed(7)),
+    bankerHouseEdgePct,
+    playerHouseEdgePct,
+    tieHouseEdgePct,
     thoughtLeaderRule,
     coachingExplanation,
   };

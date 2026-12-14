@@ -1,5 +1,5 @@
 export type Suit = "s" | "h" | "d" | "c";
-export type VariantId = "NLH" | "PLO" | "SHORT_DECK" | "PLO8";
+export type VariantId = "NLH" | "PLO" | "PLO5" | "SHORT_DECK" | "PLO8" | "BIG_O";
 export type Street = "preflop" | "flop" | "turn" | "river" | "showdown";
 export type VillainStyle = "GTO_CFR" | "LAG_MANIAC" | "NIT_PASSIVE";
 
@@ -163,9 +163,9 @@ function combinations<T>(arr: T[], k: number): T[][] {
 
 export function evaluateBestHand(hole: Card[], board: Card[], variant: VariantId): EvaluatedHand {
   const shortDeck = variant === "SHORT_DECK";
-  if (variant === "PLO" || variant === "PLO8") {
+  if (variant === "PLO" || variant === "PLO8" || variant === "PLO5" || variant === "BIG_O") {
     if (board.length < 3) {
-      return { category: 0, score: 0, label: "Preflop PLO" };
+      return { category: 0, score: 0, label: `Preflop ${variant}` };
     }
     const holePairs = combinations(hole, 2);
     const boardTrips = combinations(board, 3);
@@ -240,7 +240,12 @@ export function estimateHandEquity(
 ): number {
   const used = new Set([...hole, ...board].map((c) => `${c.rank}${c.suit}`));
   const remaining = createDeck(variant).filter((c) => !used.has(`${c.rank}${c.suit}`));
-  const holeCount = variant === "PLO" || variant === "PLO8" ? 4 : 2;
+  const holeCount =
+    variant === "PLO" || variant === "PLO8"
+      ? 4
+      : variant === "PLO5" || variant === "BIG_O"
+      ? 5
+      : 2;
   const neededBoard = 5 - board.length;
 
   let wins = 0;
